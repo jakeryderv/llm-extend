@@ -1,152 +1,175 @@
-import sqlite3
-import numpy as np
-from llm_extend.storage import cosine_sim, Storage
+from unittest.mock import MagicMock
+from llm_extend.storage import Storage
+import sqlite_utils
 
 
-class TestCosineSim:
-    def test_identical_vectors(self):
-        a = np.array([1.0, 0.0, 0.0])
-        assert cosine_sim(a, a) > 0.99
-
-    def test_orthogonal_vectors(self):
-        a = np.array([1.0, 0.0])
-        b = np.array([0.0, 1.0])
-        assert abs(cosine_sim(a, b)) < 0.01
-
-    def test_opposite_vectors(self):
-        a = np.array([1.0, 0.0])
-        b = np.array([-1.0, 0.0])
-        assert cosine_sim(a, b) < -0.99
-
-    def test_zero_vector_does_not_crash(self):
-        a = np.array([1.0, 0.0])
-        b = np.array([0.0, 0.0])
-        # epsilon prevents division by zero
-        result = cosine_sim(a, b)
-        assert result == 0.0
+def _make_storage(db):
+    """Create a Storage instance backed by a given sqlite_utils.Database."""
+    config = {"storage": {"db_path": ":memory:", "embed_model": "test"}}
+    storage = Storage(config)
+    storage._db = db
+    return storage
 
 
-class TestStorage:
-    def test_init_creates_embeddings_table(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        _create_responses_table(db_path)
+def _make_db_with_responses(rows=None):
+    """Create an in-memory DB with a responses table and optional rows."""
+    db = sqlite_utils.Database(memory=True)
+    db["responses"].insert_all(
+        [
+            {
+                "id": r[0],
+                "prompt": r[1],
+                "response": r[2],
+                "datetime_utc": r[3],
+            }
+            for r in (rows or [])
+        ],
+        pk="id",
+    )
+    return db
 
-        config = {"storage": {"db_path": str(db_path), "embed_model": "test"}}
-        Storage(config)
 
-        with sqlite3.connect(db_path) as conn:
-            tables = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='llx_embeddings'"
-            ).fetchall()
-        assert len(tables) == 1
-
-    def test_get_recent(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        _create_responses_table(db_path)
-        _insert_responses(db_path, [
-            ("1", "first question", "first answer", "2024-01-01T00:00:00"),
-            ("2", "second question", "second answer", "2024-01-02T00:00:00"),
-            ("3", "third question", "third answer", "2024-01-03T00:00:00"),
-        ])
-
-        config = {"storage": {"db_path": str(db_path), "embed_model": "test"}}
-        storage = Storage(config)
+class TestGetRecent:
+    def test_returns_recent_in_chronological_order(self):
+        db = _make_db_with_responses(
+            [
+                ("1", "first question", "first answer", "2024-01-01T00:00:00"),
+                ("2", "second question", "second answer", "2024-01-02T00:00:00"),
+                ("3", "third question", "third answer", "2024-01-03T00:00:00"),
+            ]
+        )
+        storage = _make_storage(db)
         results = storage.get_recent(2)
-
         assert len(results) == 2
-        # should be chronological (oldest first)
         assert results[0]["prompt"] == "second question"
         assert results[1]["prompt"] == "third question"
 
-    def test_get_recent_returns_empty_on_no_data(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        _create_responses_table(db_path)
+    def test_returns_empty_on_no_data(self):
+        db = _make_db_with_responses([])
+        storage = _make_storage(db)
+        results = storage.get_recent(5)
+        assert results == []
 
-        config = {"storage": {"db_path": str(db_path), "embed_model": "test"}}
-        storage = Storage(config)
+    def test_returns_empty_when_no_responses_table(self):
+        db = sqlite_utils.Database(memory=True)
+        storage = _make_storage(db)
         results = storage.get_recent(5)
         assert results == []
 
 
-class TestStorageSearchAndEmbed:
-    def test_search_similar_with_precomputed_embeddings(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        _create_responses_table(db_path)
-        _insert_responses(db_path, [
-            ("1", "python basics", "python is a language", "2024-01-01T00:00:00"),
-            ("2", "rust basics", "rust is a language", "2024-01-02T00:00:00"),
-        ])
+class TestSearchSimilar:
+    def test_returns_results_from_collection(self):
+        db = sqlite_utils.Database(memory=True)
+        storage = _make_storage(db)
 
-        config = {"storage": {"db_path": str(db_path), "embed_model": "test"}}
-        storage = Storage(config)
+        entry1 = MagicMock()
+        entry1.metadata = {
+            "prompt": "python basics",
+            "response": "python is a language",
+            "datetime_utc": "2024-01-01T00:00:00",
+        }
+        entry2 = MagicMock()
+        entry2.metadata = {
+            "prompt": "rust basics",
+            "response": "rust is a language",
+            "datetime_utc": "2024-01-02T00:00:00",
+        }
 
-        # manually insert embeddings
-        emb1 = np.array([1.0, 0.0, 0.0], dtype=np.float32)
-        emb2 = np.array([0.0, 1.0, 0.0], dtype=np.float32)
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "INSERT INTO llx_embeddings (response_id, embedding) VALUES (?, ?)",
-                ("1", emb1.tobytes()),
-            )
-            conn.execute(
-                "INSERT INTO llx_embeddings (response_id, embedding) VALUES (?, ?)",
-                ("2", emb2.tobytes()),
-            )
-
-        # mock the embedder to return a vector close to emb1
-        storage._embedder = _FakeEmbedder([0.9, 0.1, 0.0])
+        mock_collection = MagicMock()
+        mock_collection.similar.return_value = [entry1, entry2]
+        storage._collection = mock_collection
 
         results = storage.search_similar("python", k=2)
         assert len(results) == 2
-        # python should be first (most similar)
         assert results[0]["prompt"] == "python basics"
+        assert results[1]["prompt"] == "rust basics"
+        mock_collection.similar.assert_called_once_with("python", number=2)
 
-    def test_embed_missing(self, tmp_path):
-        db_path = tmp_path / "test.db"
-        _create_responses_table(db_path)
-        _insert_responses(db_path, [
-            ("1", "question one", "answer one", "2024-01-01T00:00:00"),
-            ("2", "question two", "answer two", "2024-01-02T00:00:00"),
-        ])
+    def test_handles_missing_metadata(self):
+        db = sqlite_utils.Database(memory=True)
+        storage = _make_storage(db)
 
-        config = {"storage": {"db_path": str(db_path), "embed_model": "test"}}
-        storage = Storage(config)
-        storage._embedder = _FakeEmbedder([1.0, 0.0, 0.0])
+        entry = MagicMock()
+        entry.metadata = None
 
-        count = storage.embed_missing()
-        assert count == 2
+        mock_collection = MagicMock()
+        mock_collection.similar.return_value = [entry]
+        storage._collection = mock_collection
 
-        # running again should embed nothing
-        count = storage.embed_missing()
-        assert count == 0
+        results = storage.search_similar("query", k=1)
+        assert len(results) == 1
+        assert results[0]["prompt"] == ""
 
 
-# --- Helpers ---
+class TestLogResponse:
+    def test_logs_and_embeds_response(self):
+        db = sqlite_utils.Database(memory=True)
+        storage = _make_storage(db)
 
+        mock_collection = MagicMock()
+        storage._collection = mock_collection
 
-def _create_responses_table(db_path):
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS responses (
-                id TEXT PRIMARY KEY,
-                prompt TEXT,
-                response TEXT,
-                datetime_utc TEXT
-            )
-        """)
+        mock_response = MagicMock()
+        mock_response.prompt.prompt = "hello"
+        mock_response.text.return_value = "world"
+        mock_response.id = "resp-1"
+        mock_response.datetime_utc.return_value = "2024-01-01T00:00:00"
 
+        storage.log_response(mock_response)
 
-def _insert_responses(db_path, rows):
-    with sqlite3.connect(db_path) as conn:
-        conn.executemany(
-            "INSERT INTO responses (id, prompt, response, datetime_utc) VALUES (?, ?, ?, ?)",
-            rows,
+        mock_response.log_to_db.assert_called_once_with(db)
+        mock_collection.embed.assert_called_once_with(
+            "resp-1",
+            "hello\nworld",
+            metadata={
+                "prompt": "hello",
+                "response": "world",
+                "datetime_utc": "2024-01-01T00:00:00",
+            },
+            store=True,
         )
 
 
-class _FakeEmbedder:
-    def __init__(self, default_vector):
-        self._vec = default_vector
+class TestEmbedMissing:
+    def test_embeds_responses_not_yet_embedded(self):
+        db = _make_db_with_responses(
+            [
+                ("1", "question one", "answer one", "2024-01-01T00:00:00"),
+                ("2", "question two", "answer two", "2024-01-02T00:00:00"),
+            ]
+        )
+        storage = _make_storage(db)
 
-    def embed(self, text):
-        return self._vec
+        mock_collection = MagicMock()
+        mock_collection.id = 1
+        storage._collection = mock_collection
+
+        count = storage.embed_missing()
+        assert count == 2
+        assert mock_collection.embed.call_count == 2
+
+    def test_skips_already_embedded(self):
+        db = _make_db_with_responses(
+            [
+                ("1", "question one", "answer one", "2024-01-01T00:00:00"),
+                ("2", "question two", "answer two", "2024-01-02T00:00:00"),
+            ]
+        )
+        # Create embeddings table with one already embedded
+        db["embeddings"].insert({"id": "1", "collection_id": 1})
+
+        storage = _make_storage(db)
+        mock_collection = MagicMock()
+        mock_collection.id = 1
+        storage._collection = mock_collection
+
+        count = storage.embed_missing()
+        assert count == 1
+        mock_collection.embed.assert_called_once()
+        call_args = mock_collection.embed.call_args
+        assert call_args[0][0] == "2"
+
+    def test_returns_zero_when_no_responses_table(self):
+        db = sqlite_utils.Database(memory=True)
+        storage = _make_storage(db)
+        assert storage.embed_missing() == 0

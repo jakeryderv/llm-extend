@@ -1,6 +1,6 @@
 from llm_extend.core import Context
 from llm_extend.middleware.base import Middleware
-from llm_extend.middleware.history import HistoryMiddleware, CONTEXT_SIGNALS
+from llm_extend.middleware.history import HistoryMiddleware
 
 
 class TestMiddlewareBase:
@@ -37,7 +37,11 @@ class TestMiddlewareBase:
 
 class TestHistoryMiddlewareDetection:
     def _make_mw(self):
-        config = {"middleware": {"history": {"auto_detect": True, "recency": 0, "retrieval_k": 0}}}
+        config = {
+            "middleware": {
+                "history": {"auto_detect": True, "recency": 0, "retrieval_k": 0}
+            }
+        }
         storage = _FakeStorage(recent=[], similar=[])
         return HistoryMiddleware(config, storage)
 

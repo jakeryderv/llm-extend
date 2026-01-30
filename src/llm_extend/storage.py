@@ -1,94 +1,116 @@
-import sqlite3
-import json
+from __future__ import annotations
+
 from pathlib import Path
-import numpy as np
+
 import llm
-
-
-def cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
-    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9))
+from llm.migrations import migrate
+import sqlite_utils
 
 
 class Storage:
     def __init__(self, config: dict):
         self.config = config.get("storage", {})
 
-        # use llm's db or custom path
         llm_db = Path.home() / ".config" / "io.datasette.llm" / "logs.db"
         self.db_path = Path(self.config.get("db_path", llm_db))
 
         self.embed_model = self.config.get(
             "embed_model", "sentence-transformers/all-MiniLM-L6-v2"
         )
-        self._embedder = None
 
-        self._init_db()
-
-    def _init_db(self):
-        with sqlite3.connect(self.db_path) as conn:
-            # add embeddings table if not exists
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS llx_embeddings (
-                    id INTEGER PRIMARY KEY,
-                    response_id TEXT UNIQUE,
-                    embedding BLOB
-                )
-            """)
+        self._db: sqlite_utils.Database | None = None
+        self._collection: llm.Collection | None = None
 
     @property
-    def embedder(self):
-        if not self._embedder:
-            self._embedder = llm.get_embedding_model(self.embed_model)
-        return self._embedder
+    def db(self) -> sqlite_utils.Database:
+        if self._db is None:
+            self._db = sqlite_utils.Database(str(self.db_path))
+            migrate(self._db)
+        return self._db
+
+    @property
+    def collection(self) -> llm.Collection:
+        if self._collection is None:
+            self._collection = llm.Collection(
+                "llx", db=self.db, model_id=self.embed_model
+            )
+        return self._collection
+
+    def log_response(self, response: llm.Response):
+        """Persist response to DB and embed it."""
+        response.log_to_db(self.db)
+        text = f"{response.prompt.prompt}\n{response.text()}"
+        self.collection.embed(
+            response.id,
+            text,
+            metadata={
+                "prompt": response.prompt.prompt,
+                "response": response.text(),
+                "datetime_utc": response.datetime_utc(),
+            },
+            store=True,
+        )
 
     def get_recent(self, k: int) -> list[dict]:
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT prompt, response, datetime_utc
-                FROM responses
-                ORDER BY datetime_utc DESC
-                LIMIT ?
-            """,
-                (k,),
-            ).fetchall()
-        return [dict(r) for r in reversed(rows)]  # chronological
+        if "responses" not in self.db.table_names():
+            return []
+        rows = list(
+            self.db["responses"].rows_where(order_by="datetime_utc desc", limit=k)
+        )
+        results = []
+        for row in reversed(rows):  # chronological
+            results.append(
+                {
+                    "prompt": row.get("prompt", ""),
+                    "response": row.get("response") or row.get("response_json") or "",
+                    "datetime_utc": row.get("datetime_utc", ""),
+                }
+            )
+        return results
 
     def search_similar(self, query: str, k: int) -> list[dict]:
-        query_emb = np.array(self.embedder.embed(query))
+        entries = self.collection.similar(query, number=k)
+        results = []
+        for entry in entries:
+            meta = entry.metadata or {}
+            results.append(
+                {
+                    "prompt": meta.get("prompt", ""),
+                    "response": meta.get("response", ""),
+                    "datetime_utc": meta.get("datetime_utc", ""),
+                }
+            )
+        return results
 
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute("""
-                SELECT r.prompt, r.response, r.datetime_utc, e.embedding
-                FROM responses r
-                JOIN llx_embeddings e ON r.id = e.response_id
-            """).fetchall()
+    def embed_missing(self) -> int:
+        if "responses" not in self.db.table_names():
+            return 0
 
-        scored = []
-        for row in rows:
-            emb = np.frombuffer(row["embedding"], dtype=np.float32)
-            score = cosine_sim(query_emb, emb)
-            scored.append((score, dict(row)))
+        # Find which response IDs are already embedded in our collection
+        existing_ids = set()
+        if "embeddings" in self.db.table_names():
+            for row in self.db["embeddings"].rows_where(
+                "collection_id = ?", [self.collection.id]
+            ):
+                existing_ids.add(row["id"])
 
-        scored.sort(reverse=True, key=lambda x: x[0])
-        return [item for _, item in scored[:k]]
-
-    def embed_missing(self):
-        """Backfill embeddings for responses without them"""
-        with sqlite3.connect(self.db_path) as conn:
-            rows = conn.execute("""
-                SELECT id, prompt, response FROM responses
-                WHERE id NOT IN (SELECT response_id FROM llx_embeddings)
-            """).fetchall()
-
-            for rid, prompt, response in rows:
-                text = f"{prompt}\n{response}"
-                emb = np.array(self.embedder.embed(text), dtype=np.float32)
-                conn.execute(
-                    "INSERT INTO llx_embeddings (response_id, embedding) VALUES (?, ?)",
-                    (rid, emb.tobytes()),
-                )
-            conn.commit()
-        return len(rows)
+        count = 0
+        for row in self.db["responses"].rows:
+            rid = str(row["id"])
+            if rid in existing_ids:
+                continue
+            prompt = row.get("prompt", "")
+            response = row.get("response") or row.get("response_json") or ""
+            text = f"{prompt}\n{response}"
+            self.collection.embed(
+                rid,
+                text,
+                metadata={
+                    "prompt": prompt,
+                    "response": response,
+                    "datetime_utc": row.get("datetime_utc", ""),
+                },
+                store=True,
+            )
+            count += 1
+        return count

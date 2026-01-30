@@ -1,4 +1,4 @@
-### potential future features
+### ideas
 - RAG
 - MCP
 - templates: system prompts, variables, scaffolds/scripts etc.

@@ -49,4 +49,5 @@ def load_config(path: Path | None = None) -> dict:
         "middleware": {
             "history": {"auto_detect": True, "recency": 3, "retrieval_k": 5}
         },
+        "llm": {},
     }

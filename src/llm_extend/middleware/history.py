@@ -27,8 +27,11 @@ class HistoryMiddleware(Middleware):
     def process(self, ctx: Context) -> Context:
         relevant = []
 
-        # always grab recent if configured
-        if self.recency_k > 0:
+        # In session mode, conversation handles recency natively —
+        # only inject semantic search results for older relevant context
+        in_session = "session" in ctx.flags
+
+        if not in_session and self.recency_k > 0:
             relevant.extend(self.storage.get_recent(self.recency_k))
 
         # semantic search for more

@@ -6,6 +6,19 @@ from llm_extend.storage import Storage
 from llm_extend.middleware.history import HistoryMiddleware
 
 
+def _load_conversation(model, db):
+    """Load most recent conversation from DB, or return None."""
+    if "conversations" not in db.table_names():
+        return None
+    rows = list(db["conversations"].rows_where(order_by="id desc", limit=1))
+    if not rows:
+        return None
+    conversation = model.conversation()
+    for resp_row in db["responses"].rows_where("conversation_id = ?", [rows[0]["id"]]):
+        conversation.responses.append(llm.Response.from_row(db, resp_row))
+    return conversation
+
+
 # ============================================================
 # Main group
 # ============================================================
@@ -50,13 +63,37 @@ def ask(ctx, prompt, history, session, model, no_history):
         flags.add("history")
     if session:
         flags.add("session")
+        if not no_history:
+            flags.add("history")
 
     context = Context(raw_input=prompt, flags=flags, config=ctx.obj["config"])
     context = get_pipeline(ctx).run(context)
 
+    # Feature 4: default model from config
+    if not model:
+        model = ctx.obj["config"].get("llm", {}).get("default_model")
+
     llm_model = llm.get_model(model)
-    response = llm_model.prompt(context.prompt)
-    click.echo(response.text())
+
+    storage = ctx.obj["storage"]
+
+    if session:
+        conversation = _load_conversation(llm_model, storage.db)
+        if conversation is None:
+            conversation = llm_model.conversation()
+        response = conversation.prompt(context.prompt)
+    else:
+        response = llm_model.prompt(context.prompt)
+
+    # Feature 1: streaming output
+    chunks = []
+    for chunk in response:
+        click.echo(chunk, nl=False)
+        chunks.append(chunk)
+    click.echo()  # trailing newline
+
+    # Feature 2: auto-log after each prompt
+    storage.log_response(response)
 
 
 # ============================================================

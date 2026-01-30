@@ -446,7 +446,7 @@ dependencies = [
     { name = "click" },
     { name = "click-default-group" },
     { name = "llm" },
-    { name = "numpy" },
+    { name = "sqlite-utils" },
 ]
 
 [package.optional-dependencies]
@@ -477,7 +477,7 @@ requires-dist = [
     { name = "llm-ollama", marker = "extra == 'ollama'" },
     { name = "llm-sentence-transformers", marker = "extra == 'all'" },
     { name = "llm-sentence-transformers", marker = "extra == 'local-embed'" },
-    { name = "numpy", specifier = ">=2.4.1" },
+    { name = "sqlite-utils" },
 ]
 provides-extras = ["ollama", "local-embed", "all"]
 

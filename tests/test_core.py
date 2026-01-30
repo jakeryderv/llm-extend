@@ -75,7 +75,9 @@ class TestLoadConfig:
         config = load_config(Path("/nonexistent/config.toml"))
         assert "storage" in config
         assert "middleware" in config
-        assert config["storage"]["embed_model"] == "sentence-transformers/all-MiniLM-L6-v2"
+        assert (
+            config["storage"]["embed_model"] == "sentence-transformers/all-MiniLM-L6-v2"
+        )
 
     def test_loads_from_explicit_path(self, tmp_path):
         cfg_file = tmp_path / "test_config.toml"

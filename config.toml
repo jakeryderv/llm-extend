@@ -8,6 +8,9 @@ auto_detect = true    # trigger on "remember", "earlier", etc
 recency = 3           # always include last N turns
 retrieval_k = 5       # semantic search results
 
+[llm]
+# default_model = "gpt-4o-mini"
+
 # [middleware.rag]
 # enabled = false
 # sources = []
