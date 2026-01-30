@@ -17,4 +17,7 @@
 - tag system
 - export
 
+### later
+- interactive setup script/tui to edit config/edit env-variables
+
 
