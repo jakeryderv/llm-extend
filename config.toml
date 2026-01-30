@@ -1,0 +1,16 @@
+[storage]
+# uses llm's db by default, uncomment to override
+# db_path = "~/.config/llm-extend/data.db"
+embed_model = "sentence-transformers/all-MiniLM-L6-v2"  # or any llm embed model
+
+[middleware.history]
+auto_detect = true    # trigger on "remember", "earlier", etc
+recency = 3           # always include last N turns
+retrieval_k = 5       # semantic search results
+
+# [middleware.rag]
+# enabled = false
+# sources = []
+
+# [middleware.mcp]
+# servers = []
