@@ -9,6 +9,8 @@
 - respose post-processing (embed stuff)
 - retry logic for APIs
 - stdin/pipe support
+- dynamic context:
+    - maybe store/reference chat and response with the ID's for the chat/response in context, maybe preprocessing prompt to intelligently add
 
 
 ### storage extensions
